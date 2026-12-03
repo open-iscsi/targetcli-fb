@@ -29,7 +29,7 @@ from configshell import ConfigShell, ExecutionError
 from rtslib import RTSLibError
 
 from targetcli import __version__ as targetcli_version
-from targetcli.daemon_protocol import STDERR, ProtocolError, read_reply
+from targetcli.daemon_protocol import STDERR, ProtocolError, encode_request, read_reply
 from targetcli.ui_root import UIRoot
 
 err = sys.stderr
@@ -125,7 +125,7 @@ def _show_daemon_error(shell, *messages):
     for message in messages:
         shell.con.display(shell.con.render_text(str(message), 'red'), error=True)
 
-def call_daemon(shell, req, interactive):
+def call_daemon(shell, commands, interactive):
     try:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     except OSError as err:
@@ -137,14 +137,11 @@ def call_daemon(shell, req, interactive):
     # 2. And only in Interactive mode, having command 'cd'
     get_pwd = False
     if interactive:
-        if not req:
-            req = "pwd"
-            get_pwd = True
-        elif "cd " in req:
-            req += "%pwd"
+        if not commands or any("cd " in cmd for cmd in commands):
+            commands = [*commands, "pwd"]
             get_pwd = True
     else:
-        req = "cd /%" + req  # Non-interactive modes always consider start at '/'
+        commands = ["cd /", *commands]  # Non-interactive modes always consider start at '/'
 
     with sock:
         try:
@@ -158,15 +155,11 @@ def call_daemon(shell, req, interactive):
             sys.exit(1)
 
         try:
-            sock.sendall(req.encode())
+            sock.sendall(encode_request(commands))
             records = read_reply(sock)
         except (OSError, ProtocolError) as err:
             _show_daemon_error(shell, err)
             sys.exit(1)
-
-        # The reply is complete; failing to say goodbye changes nothing
-        with contextlib.suppress(OSError):
-            sock.sendall(b'-END@OF@DATA-')
 
     # Replay the output in the order it was produced. When the prompt path
     # was requested, hold stdout back until the end so its last line (the
@@ -212,8 +205,7 @@ def switch_to_daemon(shell, interactive):
         readline.parse_and_bind("tab: complete")
 
     if len(sys.argv) > 1:
-        command = " ".join(sys.argv[1:])
-        call_daemon(shell, command, False)
+        call_daemon(shell, [" ".join(sys.argv[1:])], False)
         sys.exit(0)
 
     if interactive:
@@ -228,7 +220,7 @@ def switch_to_daemon(shell, interactive):
 
     prompt_path = "/"
     if interactive:
-        prompt_path = call_daemon(shell, None, interactive)  # get the initial path
+        prompt_path = call_daemon(shell, [], interactive)  # get the initial path
 
     inputs = []
     real_exit = False
@@ -241,13 +233,12 @@ def switch_to_daemon(shell, interactive):
         if not interactive:
             inputs.append(command)
             if real_exit:
-                command = '%'.join(inputs)  # delimit multiple commands with '%'
-                call_daemon(shell, command, interactive)
+                call_daemon(shell, inputs, interactive)
                 break
         else:
             if real_exit:
                 break
-            path = call_daemon(shell, command, interactive)
+            path = call_daemon(shell, [command], interactive)
             if path:
                 prompt_path = path
 

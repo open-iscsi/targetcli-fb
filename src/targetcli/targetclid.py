@@ -33,7 +33,7 @@ from threading import Thread
 from configshell import ConfigShell
 
 from targetcli import __version__ as targetcli_version
-from targetcli.daemon_protocol import STDERR, STDOUT, StreamRecorder, encode_reply
+from targetcli.daemon_protocol import STDERR, STDOUT, ProtocolError, StreamRecorder, encode_reply, read_request
 from targetcli.ui_root import UIRoot
 
 err = sys.stderr
@@ -136,40 +136,40 @@ class TargetCLI:
 
     def client_thread(self, connection):
         '''
-        Handle commands from client
+        Serve one request from a client
         '''
         # load the prefs
         self.shell.prefs.load()
 
-        still_listen = True
-        # Receive the data in small chunks and retransmit it
-        while still_listen:
-            data = connection.recv(65535)
-            if not data or b'-END@OF@DATA-' in data:
-                connection.close()
-                still_listen = False
-            else:
-                # Record stdout and stderr separately, keeping their order
-                records = []
-                orig_stdout, orig_stderr = self.con._stdout, self.con._stderr
-                self.con._stdout = StreamRecorder(STDOUT, records)
-                self.con._stderr = StreamRecorder(STDERR, records)
-                try:
-                    # extract multiple commands delimited with '%'
-                    for cmd in data.decode().split('%'):
-                        self.shell.run_cmdline(cmd)
-                except Exception as e:
-                    print(str(e), file=self.con._stderr)
-                finally:
-                    self.con._stdout, self.con._stderr = orig_stdout, orig_stderr
+        # Closing on every path, errors included, tells the client the
+        # request is over instead of leaving it waiting for a reply
+        with connection:
+            try:
+                commands = read_request(connection)
+            except (OSError, ProtocolError):
+                return  # the client went away or did not send a request
+            reply = encode_reply(self.run_commands(commands))
+            with contextlib.suppress(OSError):  # the client went away
+                connection.sendall(reply)
 
-                try:
-                    connection.sendall(encode_reply(records))
-                except Exception:
-                    # Closing tells the client the reply failed, instead of
-                    # leaving it waiting for one
-                    connection.close()
-                    raise
+    def run_commands(self, commands):
+        '''
+        Run commands in order, stopping at the first exception, and return
+        their output as (tag, text) records
+        '''
+        # Record stdout and stderr separately, keeping their order
+        records = []
+        orig_stdout, orig_stderr = self.con._stdout, self.con._stderr
+        self.con._stdout = StreamRecorder(STDOUT, records)
+        self.con._stderr = StreamRecorder(STDERR, records)
+        try:
+            for cmd in commands:
+                self.shell.run_cmdline(cmd)
+        except Exception as e:
+            print(str(e), file=self.con._stderr)
+        finally:
+            self.con._stdout, self.con._stderr = orig_stdout, orig_stderr
+        return records
 
 
 def usage():

@@ -15,7 +15,9 @@ from targetcli.daemon_protocol import (
     ProtocolError,
     StreamRecorder,
     encode_reply,
+    encode_request,
     read_reply,
+    read_request,
 )
 from targetcli.targetclid import TargetCLI
 
@@ -111,48 +113,57 @@ class ProtocolTest(unittest.TestCase):
 
 
 class ClientThreadTest(unittest.TestCase):
-    def run_daemon(self, request, run_cmdline):
-        targetcli, connection = self.start_daemon([request, b'-END@OF@DATA-'], run_cmdline)
+    def run_daemon(self, commands, run_cmdline):
+        targetcli, connection = self.start_daemon(encode_request(commands), run_cmdline)
         targetcli.client_thread(connection)
+        self.assertTrue(connection.closed)
+        return read_reply(FakeSocket(b''.join(connection.sent), piece=4096))
 
-        (reply,), _ = connection.sendall.call_args
-        connection.close.assert_called_once_with()
-        return read_reply(FakeSocket(reply, piece=4096))
-
-    def start_daemon(self, requests, run_cmdline):
+    def start_daemon(self, request, run_cmdline):
         targetcli = TargetCLI.__new__(TargetCLI)
         orig_out, orig_err = io.StringIO(), io.StringIO()
         targetcli.con = SimpleNamespace(_stdout=orig_out, _stderr=orig_err)
         targetcli.shell = Mock()
         targetcli.shell.run_cmdline.side_effect = lambda cmd: run_cmdline(targetcli.con, cmd)
-        connection = Mock()
-        connection.recv.side_effect = requests
+        connection = FakeSocket(request)
         self.addCleanup(self.assertIs, targetcli.con._stdout, orig_out)
         self.addCleanup(self.assertIs, targetcli.con._stderr, orig_err)
         return targetcli, connection
 
-    def test_client_disconnect_ends_the_session(self):
-        targetcli, connection = self.start_daemon([b''], None)
+    def assert_no_command_and_closed(self, request):
+        targetcli, connection = self.start_daemon(request, None)
         targetcli.client_thread(connection)
-        connection.sendall.assert_not_called()
+        self.assertEqual(connection.sent, [])
         targetcli.shell.run_cmdline.assert_not_called()
-        connection.close.assert_called_once_with()
+        self.assertTrue(connection.closed)
+
+    def test_client_disconnect_ends_the_session(self):
+        self.assert_no_command_and_closed(b'')
+
+    def test_incomplete_request_runs_nothing(self):
+        self.assert_no_command_and_closed(encode_request(["ls", "delete x"])[:-1])
 
     def test_streams_are_recorded_in_order(self):
         def run(con, cmd):
             con._stdout.write(f"out {cmd}\n")
             con._stderr.write(f"err {cmd}\n")
 
-        self.assertEqual(self.run_daemon(b'a%b', run),
+        self.assertEqual(self.run_daemon(["a", "b"], run),
                          [(STDOUT, "out a\n"), (STDERR, "err a\n"),
                           (STDOUT, "out b\n"), (STDERR, "err b\n")])
+
+    def test_commands_are_run_verbatim(self):
+        commands = ["set auth password=ab%cd", "ls /%cd", "x" * 70000]
+        targetcli, connection = self.start_daemon(encode_request(commands), lambda _con, _cmd: None)
+        targetcli.client_thread(connection)
+        self.assertEqual([call.args[0] for call in targetcli.shell.run_cmdline.call_args_list], commands)
 
     def test_exception_goes_to_stderr_and_streams_are_restored(self):
         def run(con, _cmd):
             con._stdout.write("partial\n")
             raise RuntimeError("bad command")
 
-        self.assertEqual(self.run_daemon(b'x', run),
+        self.assertEqual(self.run_daemon(["x", "not run"], run),
                          [(STDOUT, "partial\n"), (STDERR, "bad command\n")])
 
     def test_non_str_write_is_reported_as_error(self):
@@ -160,22 +171,21 @@ class ClientThreadTest(unittest.TestCase):
             con._stdout.write("ok\n")
             con._stdout.write(b"bytes")
 
-        self.assertEqual(self.run_daemon(b'x', run),
+        self.assertEqual(self.run_daemon(["x"], run),
                          [(STDOUT, "ok\n"), (STDERR, "write() argument must be str, not bytes\n")])
 
-    def test_failed_reply_closes_the_connection(self):
-        targetcli, connection = self.start_daemon([b'x'], lambda _con, _cmd: None)
-        connection.sendall.side_effect = BrokenPipeError
-        with self.assertRaises(BrokenPipeError):
-            targetcli.client_thread(connection)
-        connection.close.assert_called_once_with()
+    def test_client_gone_before_reply_closes_the_connection(self):
+        targetcli, connection = self.start_daemon(encode_request(["x"]), lambda _con, _cmd: None)
+        connection.sendall = Mock(side_effect=BrokenPipeError)
+        targetcli.client_thread(connection)
+        self.assertTrue(connection.closed)
 
 
 class CallDaemonTest(unittest.TestCase):
-    def call(self, records, req, interactive, reply=None, connect_error=None):
+    def call(self, records, commands, interactive, reply=None, connect_error=None):
         if reply is None:
             reply = encode_reply(records)
-        sock = FakeSocket(reply, connect_error=connect_error)
+        sock = self.sock = FakeSocket(reply, connect_error=connect_error)
         out, err, combined = io.StringIO(), io.StringIO(), io.StringIO()
 
         class Tee(io.StringIO):
@@ -196,7 +206,7 @@ class CallDaemonTest(unittest.TestCase):
         with patch.object(targetcli_shell.socket, 'socket', return_value=sock), \
              redirect_stdout(stdout), redirect_stderr(stderr):
             try:
-                path = targetcli_shell.call_daemon(shell, req, interactive)
+                path = targetcli_shell.call_daemon(shell, commands, interactive)
             except SystemExit as e:
                 exit_code = e.code
         self.assertTrue(sock.closed)
@@ -204,47 +214,58 @@ class CallDaemonTest(unittest.TestCase):
 
     def test_output_containing_markers_is_printed_verbatim(self):
         text = "o- / name=STDERR:x STDOUT: y\n  indented\n"
-        path, out, err, _, code = self.call([(STDOUT, text)], "ls", False)
+        path, out, err, _, code = self.call([(STDOUT, text)], ["ls"], False)
         self.assertEqual((path, out, err, code), ("", text, "", None))
 
     def test_error_exits_non_zero_and_keeps_order(self):
         records = [(STDOUT, "first\n"), (STDERR, "oops\n"), (STDOUT, "second\n")]
-        _, out, err, combined, code = self.call(records, "a%b", False)
+        _, out, err, combined, code = self.call(records, ["a", "b"], False)
         self.assertEqual(code, 1)
         self.assertEqual((out, err), ("first\nsecond\n", "oops\n"))
         self.assertEqual(combined, "first\noops\nsecond\n")
 
+    def sent_commands(self):
+        return read_request(FakeSocket(b''.join(self.sock.sent)))
+
+    def test_request_carries_commands_verbatim(self):
+        self.call([], ["set auth password=ab%cd", "ls"], False)
+        self.assertEqual(self.sent_commands(), ["cd /", "set auth password=ab%cd", "ls"])
+
+    def test_interactive_cd_asks_for_the_path(self):
+        self.call([], ["cd /iscsi"], True)
+        self.assertEqual(self.sent_commands(), ["cd /iscsi", "pwd"])
+
     def test_error_does_not_exit_in_interactive_mode(self):
-        _, _, err, _, code = self.call([(STDERR, "oops\n")], "ls", True)
+        _, _, err, _, code = self.call([(STDERR, "oops\n")], ["ls"], True)
         self.assertEqual((err, code), ("oops\n", None))
 
     def test_prompt_path_is_taken_from_last_stdout_line(self):
         records = [(STDOUT, "some output\n/iscsi\n")]
-        path, out, _, _, _ = self.call(records, "cd /iscsi", True)
+        path, out, _, _, _ = self.call(records, ["cd /iscsi"], True)
         self.assertEqual((path, out), ("/iscsi", "some output\n"))
 
     def test_failed_cd_yields_no_path_and_shows_error(self):
-        path, out, err, _, code = self.call([(STDERR, "No such path /nope\n")], "cd /nope", True)
+        path, out, err, _, code = self.call([(STDERR, "No such path /nope\n")], ["cd /nope"], True)
         self.assertEqual((path, out, err, code), ("", "", "No such path /nope\n", None))
 
     def test_stdout_held_for_prompt_is_flushed_before_errors(self):
         records = [(STDOUT, "warning\n"), (STDERR, "No such path /nope\n")]
-        path, out, err, combined, code = self.call(records, "cd /nope", True)
+        path, out, err, combined, code = self.call(records, ["cd /nope"], True)
         self.assertEqual((path, code), ("", None))
         self.assertEqual(combined, "warning\nNo such path /nope\n")
         self.assertEqual((out, err), ("warning\n", "No such path /nope\n"))
 
     def test_last_stdout_line_that_is_not_a_path_is_printed(self):
-        path, out, _, _, _ = self.call([(STDOUT, "first\nnot a path\n")], "cd x", True)
+        path, out, _, _, _ = self.call([(STDOUT, "first\nnot a path\n")], ["cd x"], True)
         self.assertEqual((path, out), ("", "first\nnot a path\n"))
 
     def test_old_daemon_reply_reports_error_and_exits(self):
-        _, out, err, _, code = self.call(None, "ls", False, reply=b'\x05\x00\x00\x00hello')
+        _, out, err, _, code = self.call(None, ["ls"], False, reply=b'\x05\x00\x00\x00hello')
         self.assertEqual((out, code), ("", 1))
         self.assertIn("please restart targetclid", err)
 
     def test_connection_failure_reports_error_and_exits(self):
-        _, out, err, _, code = self.call(None, "ls", False, reply=b'',
+        _, out, err, _, code = self.call(None, ["ls"], False, reply=b'',
                                          connect_error=FileNotFoundError(2, "No such file or directory"))
         self.assertEqual((out, code), ("", 1))
         self.assertIn("No such file or directory", err)
