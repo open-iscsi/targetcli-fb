@@ -22,7 +22,6 @@ import contextlib
 import fcntl
 import readline
 import socket
-import struct
 import sys
 from os import getenv, getuid
 
@@ -30,6 +29,7 @@ from configshell import ConfigShell, ExecutionError
 from rtslib import RTSLibError
 
 from targetcli import __version__ as targetcli_version
+from targetcli.daemon_protocol import PATH, STDERR, ProtocolError, encode_request, read_reply
 from targetcli.ui_root import UIRoot
 
 err = sys.stderr
@@ -121,74 +121,59 @@ def completer(text, state):
     except IndexError:
         return None
 
-def call_daemon(shell, req, interactive):
+def _show_daemon_error(shell, *messages):
+    for message in messages:
+        shell.con.display(shell.con.render_text(str(message), 'red'), error=True)
+
+def call_daemon(shell, commands, interactive):
     try:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     except OSError as err:
-        shell.con.display(shell.con.render_text(err, 'red'))
+        _show_daemon_error(shell, err)
         sys.exit(1)
 
-    try:
-        sock.connect(socket_path)
-    except OSError as err:
-        shell.con.display(shell.con.render_text(err, 'red'))
-        shell.con.display(
-            shell.con.render_text("Currently auto_use_daemon is true, "
-                "hence please make sure targetclid daemon is running ...\n"
-                "(or)\nIncase if you wish to turn auto_use_daemon to false "
-                "then run '#targetcli --disable-daemon'", 'red'))
-        sys.exit(1)
+    if not interactive:
+        commands = ["cd /", *commands]  # Non-interactive modes always consider start at '/'
 
-    # Two cases where we want to get pwd:
-    # 1. Before starting shell in interactive mode, needed for setting terminal
-    # 2. And only in Interactive mode, having command 'cd'
-    get_pwd = False
-    if interactive:
-        if not req:
-            req = "pwd"
-            get_pwd = True
-        elif "cd " in req:
-            req += "%pwd"
-            get_pwd = True
-    else:
-        req = "cd /%" + req  # Non-interactive modes always consider start at '/'
+    with sock:
+        try:
+            sock.connect(socket_path)
+        except OSError as err:
+            _show_daemon_error(shell, err,
+                               "Currently auto_use_daemon is true, "
+                               "hence please make sure targetclid daemon is running ...\n"
+                               "(or)\nIncase if you wish to turn auto_use_daemon to false "
+                               "then run '#targetcli --disable-daemon'")
+            sys.exit(1)
 
-    try:
-        # send request
-        sock.sendall(req.encode())
-    except OSError as err:
-        shell.con.display(shell.con.render_text(err, 'red'))
-        sys.exit(1)
+        try:
+            sock.sendall(encode_request(commands))
+            records = read_reply(sock)
+        except (OSError, ProtocolError) as err:
+            _show_daemon_error(shell, err)
+            sys.exit(1)
 
-    var = sock.recv(4)  # get length of data
-    sending = struct.unpack('i', var)
-    amount_expected = sending[0]
-    amount_received = 0
-
-    # get the actual data in chunks
-    output = ""
+    # Replay the output in the order it was produced
+    failed = False
     path = ""
-    while amount_received < amount_expected:
-        data = sock.recv(1024)
-        data = data.decode()
-        amount_received += len(data)
-        output += data
+    for tag, text in records:
+        if tag == PATH:
+            path = text
+        elif tag == STDERR:
+            failed = True
+            _write(sys.stderr, text)
+        else:
+            _write(sys.stdout, text)
 
-    if get_pwd:
-        output_split = output.splitlines()
-        lines = len(output_split)
-        for i in range(lines):
-            if i == lines - 1:
-                path = str(output_split[i])
-            else:
-                print(str(output_split[i]), end="\n")
-    else:
-        print(output, end="")
-
-    sock.send(b'-END@OF@DATA-')
-    sock.close()
+    if failed and not interactive:
+        sys.exit(1)
 
     return path
+
+def _write(stream, text):
+    if text:
+        stream.write(text)
+        stream.flush()
 
 def switch_to_daemon(shell, interactive):
     readline.set_completer(completer)
@@ -200,8 +185,7 @@ def switch_to_daemon(shell, interactive):
         readline.parse_and_bind("tab: complete")
 
     if len(sys.argv) > 1:
-        command = " ".join(sys.argv[1:])
-        call_daemon(shell, command, False)
+        call_daemon(shell, [" ".join(sys.argv[1:])], False)
         sys.exit(0)
 
     if interactive:
@@ -216,7 +200,7 @@ def switch_to_daemon(shell, interactive):
 
     prompt_path = "/"
     if interactive:
-        prompt_path = call_daemon(shell, None, interactive)  # get the initial path
+        prompt_path = call_daemon(shell, [], interactive)  # get the initial path
 
     inputs = []
     real_exit = False
@@ -229,18 +213,14 @@ def switch_to_daemon(shell, interactive):
         if not interactive:
             inputs.append(command)
             if real_exit:
-                command = '%'.join(inputs)  # delimit multiple commands with '%'
-                call_daemon(shell, command, interactive)
+                call_daemon(shell, inputs, interactive)
                 break
         else:
             if real_exit:
                 break
-            path = call_daemon(shell, command, interactive)
+            path = call_daemon(shell, [command], interactive)
             if path:
-                if path[0] == "/":
-                    prompt_path = path
-                else:
-                    print(path)  # Error No Path ...
+                prompt_path = path
 
     sys.exit(0)
 

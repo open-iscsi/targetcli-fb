@@ -26,7 +26,6 @@ import socket
 import stat
 import struct
 import sys
-import tempfile
 from os import getenv, getuid
 from pathlib import Path
 from threading import Thread
@@ -34,6 +33,17 @@ from threading import Thread
 from configshell import ConfigShell
 
 from targetcli import __version__ as targetcli_version
+from targetcli.daemon_protocol import (
+    PATH,
+    STDERR,
+    STDOUT,
+    OldClientError,
+    ProtocolError,
+    StreamRecorder,
+    encode_old_reply,
+    encode_reply,
+    read_request,
+)
 from targetcli.ui_root import UIRoot
 
 err = sys.stderr
@@ -86,10 +96,6 @@ class TargetCLI:
             self.pfd.close()
             sys.exit(1)
 
-        # Keep track, for later use
-        self.con_stdout_ = self.con._stdout
-        self.con_stderr_ = self.con._stderr
-
 
     def __del__(self):
         '''
@@ -140,41 +146,70 @@ class TargetCLI:
 
     def client_thread(self, connection):
         '''
-        Handle commands from client
+        Serve one request from a client
         '''
-        # load the prefs
-        self.shell.prefs.load()
+        # Closing on every path, errors included, tells the client the
+        # request is over instead of leaving it waiting for a reply
+        with connection:
+            # load the prefs
+            self.shell.prefs.load()
 
-        still_listen = True
-        # Receive the data in small chunks and retransmit it
-        while still_listen:
-            data = connection.recv(65535)
-            if b'-END@OF@DATA-' in data:
-                connection.close()
-                still_listen = False
-            else:
-                self.con._stdout = self.con._stderr = f = tempfile.NamedTemporaryFile(mode='w', delete=False)  # noqa: SIM115
-                try:
-                    # extract multiple commands delimited with '%'
-                    list_data = data.decode().split('%')
-                    for cmd in list_data:
-                        self.shell.run_cmdline(cmd)
-                except Exception as e:
-                    print(str(e), file=f)  # push error to stream
+            try:
+                commands = read_request(connection)
+            except OldClientError:
+                self.reply_to_old_client(connection)
+                return
+            except (OSError, ProtocolError):
+                return  # the client went away or did not send a request
+            records = self.run_commands(commands)
+            records.append((PATH, self.current_path()))
+            reply = encode_reply(records)
+            with contextlib.suppress(OSError):  # the client went away
+                connection.sendall(reply)
 
-                # Restore
-                self.con._stdout = self.con_stdout_
-                self.con._stderr = self.con_stderr_
-                f.close()
+    def reply_to_old_client(self, connection):
+        '''
+        Tell a client from before request framing to update, in the reply
+        format it reads, instead of leaving it waiting
+        '''
+        with contextlib.suppress(OSError):
+            connection.sendall(encode_old_reply(
+                "This targetcli is older than the running targetclid and "
+                "cannot talk to it. Please update targetcli to the same "
+                "version as targetclid, or restart this targetcli session "
+                "if it was already updated.\n"))
+            # It sends a goodbye after reading the reply; wait for it and the
+            # close, so the goodbye does not fail on a closed connection
+            connection.settimeout(5)
+            while connection.recv(4096):
+                pass
 
-                with open(f.name) as f:
-                    output = f.read()
-                    var = struct.pack('i', len(output))
-                    connection.sendall(var)  # length of string
-                    if len(output):
-                        connection.sendall(output.encode())  # actual string
+    def current_path(self):
+        '''
+        Return the current path, for the client's prompt
+        '''
+        # What 'pwd' prints, without the log messages running it would add
+        # at loglevel_console verbose or debug
+        return self.shell._current_node.path
 
-                Path(f.name).unlink()
+    def run_commands(self, commands):
+        '''
+        Run commands in order, stopping at the first exception, and return
+        their output as (tag, text) records
+        '''
+        # Record stdout and stderr separately, keeping their order
+        records = []
+        orig_stdout, orig_stderr = self.con._stdout, self.con._stderr
+        self.con._stdout = StreamRecorder(STDOUT, records)
+        self.con._stderr = StreamRecorder(STDERR, records)
+        try:
+            for cmd in commands:
+                self.shell.run_cmdline(cmd)
+        except Exception as e:
+            print(str(e), file=self.con._stderr)
+        finally:
+            self.con._stdout, self.con._stderr = orig_stdout, orig_stderr
+        return records
 
 
 def usage():
