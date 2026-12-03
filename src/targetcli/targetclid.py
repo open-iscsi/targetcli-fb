@@ -34,6 +34,7 @@ from configshell import ConfigShell
 
 from targetcli import __version__ as targetcli_version
 from targetcli.daemon_protocol import (
+    PATH,
     STDERR,
     STDOUT,
     OldClientError,
@@ -160,7 +161,9 @@ class TargetCLI:
                 return
             except (OSError, ProtocolError):
                 return  # the client went away or did not send a request
-            reply = encode_reply(self.run_commands(commands))
+            records = self.run_commands(commands)
+            records.append((PATH, self.current_path()))
+            reply = encode_reply(records)
             with contextlib.suppress(OSError):  # the client went away
                 connection.sendall(reply)
 
@@ -180,6 +183,13 @@ class TargetCLI:
             connection.settimeout(5)
             while connection.recv(4096):
                 pass
+
+    def current_path(self):
+        '''
+        Return the current path, for the client's prompt
+        '''
+        records = self.run_commands(["pwd"])
+        return "".join(text for tag, text in records if tag == STDOUT).strip()
 
     def run_commands(self, commands):
         '''
