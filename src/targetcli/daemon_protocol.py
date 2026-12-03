@@ -18,7 +18,9 @@ under the License.
 
 A reply is MAGIC followed by any number of records and a single END tag.
 Each record is a one-byte stream tag (STDOUT or STDERR), a 4-byte
-big-endian payload length in bytes, and the UTF-8 encoded payload.
+big-endian payload length in bytes, and the UTF-8 encoded payload. Text
+that cannot be encoded, such as a lone surrogate from a file name decoded
+with surrogateescape, is sent backslash-escaped.
 Records are sent in the order the output was produced, so the client can
 replay stdout and stderr interleaved exactly as the commands wrote them.
 '''
@@ -55,6 +57,9 @@ class StreamRecorder(io.TextIOBase):
         return True
 
     def write(self, text):
+        # Reject what encode_reply() could not join before recording it
+        if not isinstance(text, str):
+            raise TypeError(f"write() argument must be str, not {type(text).__name__}")
         if text:
             self._records.append((self._tag, text))
         return len(text)
@@ -64,7 +69,7 @@ def encode_reply(records):
     '''Serialize a list of (tag, text) records into a reply.'''
     parts = [MAGIC]
     for tag, group in groupby(records, key=lambda record: record[0]):
-        payload = "".join(text for _, text in group).encode()
+        payload = "".join(text for _, text in group).encode(errors='backslashreplace')
         parts += [tag, _LENGTH.pack(len(payload)), payload]
     parts.append(END)
     return b''.join(parts)

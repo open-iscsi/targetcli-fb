@@ -85,6 +85,16 @@ class ProtocolTest(unittest.TestCase):
         with self.assertRaises(ProtocolError):
             read_reply(FakeSocket(encode_reply([(STDOUT, "hello")])[:-3]))
 
+    def test_unencodable_text_is_escaped(self):
+        records = [(STDOUT, "/srv/\udcff\n")]
+        self.assertEqual(read_reply(FakeSocket(encode_reply(records))), [(STDOUT, "/srv/\\udcff\n")])
+
+    def test_non_str_write_is_rejected_without_recording(self):
+        records = []
+        with self.assertRaises(TypeError):
+            StreamRecorder(STDOUT, records).write(b"bytes")
+        self.assertEqual(records, [])
+
     def test_consecutive_writes_to_a_stream_are_merged(self):
         records = []
         out = StreamRecorder(STDOUT, records)
@@ -144,6 +154,21 @@ class ClientThreadTest(unittest.TestCase):
 
         self.assertEqual(self.run_daemon(b'x', run),
                          [(STDOUT, "partial\n"), (STDERR, "bad command\n")])
+
+    def test_non_str_write_is_reported_as_error(self):
+        def run(con, _cmd):
+            con._stdout.write("ok\n")
+            con._stdout.write(b"bytes")
+
+        self.assertEqual(self.run_daemon(b'x', run),
+                         [(STDOUT, "ok\n"), (STDERR, "write() argument must be str, not bytes\n")])
+
+    def test_failed_reply_closes_the_connection(self):
+        targetcli, connection = self.start_daemon([b'x'], lambda _con, _cmd: None)
+        connection.sendall.side_effect = BrokenPipeError
+        with self.assertRaises(BrokenPipeError):
+            targetcli.client_thread(connection)
+        connection.close.assert_called_once_with()
 
 
 class CallDaemonTest(unittest.TestCase):
