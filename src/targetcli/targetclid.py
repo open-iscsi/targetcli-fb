@@ -163,7 +163,13 @@ class TargetCLI:
                 finally:
                     self.con._stdout, self.con._stderr = orig_stdout, orig_stderr
 
-                connection.sendall(encode_reply(records))
+                try:
+                    connection.sendall(encode_reply(records))
+                except Exception:
+                    # Closing tells the client the reply failed, instead of
+                    # leaving it waiting for one
+                    connection.close()
+                    raise
 
 
 def usage():
