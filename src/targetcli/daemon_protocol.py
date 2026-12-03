@@ -25,7 +25,9 @@ with surrogateescape, is sent backslash-escaped.
 A request carries one COMMAND record per command line, run in order, so
 command lines can contain any character. A reply carries the output as
 STDOUT and STDERR records in the order it was produced, so the client can
-replay stdout and stderr interleaved exactly as the commands wrote them.
+replay stdout and stderr interleaved exactly as the commands wrote them,
+followed by one PATH record with the daemon's current path for the
+interactive prompt.
 Each connection carries one request and its reply.
 
 Clients from before this framing send the bare command line. The daemon
@@ -42,6 +44,7 @@ MAGIC = b'TCD\x02'
 COMMAND = b'C'
 STDOUT = b'O'
 STDERR = b'E'
+PATH = b'P'
 END = b'.'
 
 _LENGTH = struct.Struct('!I')
@@ -153,4 +156,4 @@ def read_reply(sock):
         raise ProtocolError("unexpected reply from targetclid; "
                             "it may be from a different targetcli version, "
                             "please restart targetclid")
-    return _read_records(sock, (STDOUT, STDERR), "targetclid")
+    return _read_records(sock, (STDOUT, STDERR, PATH), "targetclid")

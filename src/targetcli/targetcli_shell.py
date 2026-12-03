@@ -29,7 +29,7 @@ from configshell import ConfigShell, ExecutionError
 from rtslib import RTSLibError
 
 from targetcli import __version__ as targetcli_version
-from targetcli.daemon_protocol import STDERR, ProtocolError, encode_request, read_reply
+from targetcli.daemon_protocol import PATH, STDERR, ProtocolError, encode_request, read_reply
 from targetcli.ui_root import UIRoot
 
 err = sys.stderr
@@ -132,15 +132,7 @@ def call_daemon(shell, commands, interactive):
         _show_daemon_error(shell, err)
         sys.exit(1)
 
-    # Two cases where we want to get pwd:
-    # 1. Before starting shell in interactive mode, needed for setting terminal
-    # 2. And only in Interactive mode, having command 'cd'
-    get_pwd = False
-    if interactive:
-        if not commands or any("cd " in cmd for cmd in commands):
-            commands = [*commands, "pwd"]
-            get_pwd = True
-    else:
+    if not interactive:
         commands = ["cd /", *commands]  # Non-interactive modes always consider start at '/'
 
     with sock:
@@ -161,29 +153,17 @@ def call_daemon(shell, commands, interactive):
             _show_daemon_error(shell, err)
             sys.exit(1)
 
-    # Replay the output in the order it was produced. When the prompt path
-    # was requested, hold stdout back until the end so its last line (the
-    # output of 'pwd') can be taken as the path instead of being printed.
+    # Replay the output in the order it was produced
     failed = False
-    held_stdout = ""
+    path = ""
     for tag, text in records:
-        if tag == STDERR:
+        if tag == PATH:
+            path = text
+        elif tag == STDERR:
             failed = True
-            _write(sys.stdout, held_stdout)
-            held_stdout = ""
             _write(sys.stderr, text)
-        elif get_pwd:
-            held_stdout += text
         else:
             _write(sys.stdout, text)
-
-    path = ""
-    if held_stdout:
-        lines = held_stdout.splitlines(keepends=True)
-        # If 'cd' failed, 'pwd' never ran and the last line is not a path
-        if lines[-1].startswith("/"):
-            path = lines.pop().rstrip("\n")
-        _write(sys.stdout, "".join(lines))
 
     if failed and not interactive:
         sys.exit(1)
