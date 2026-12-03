@@ -33,7 +33,16 @@ from threading import Thread
 from configshell import ConfigShell
 
 from targetcli import __version__ as targetcli_version
-from targetcli.daemon_protocol import STDERR, STDOUT, ProtocolError, StreamRecorder, encode_reply, read_request
+from targetcli.daemon_protocol import (
+    STDERR,
+    STDOUT,
+    OldClientError,
+    ProtocolError,
+    StreamRecorder,
+    encode_old_reply,
+    encode_reply,
+    read_request,
+)
 from targetcli.ui_root import UIRoot
 
 err = sys.stderr
@@ -146,11 +155,31 @@ class TargetCLI:
         with connection:
             try:
                 commands = read_request(connection)
+            except OldClientError:
+                self.reply_to_old_client(connection)
+                return
             except (OSError, ProtocolError):
                 return  # the client went away or did not send a request
             reply = encode_reply(self.run_commands(commands))
             with contextlib.suppress(OSError):  # the client went away
                 connection.sendall(reply)
+
+    def reply_to_old_client(self, connection):
+        '''
+        Tell a client from before request framing to update, in the reply
+        format it reads, instead of leaving it waiting
+        '''
+        with contextlib.suppress(OSError):
+            connection.sendall(encode_old_reply(
+                "This targetcli is older than the running targetclid and "
+                "cannot talk to it. Please update targetcli to the same "
+                "version as targetclid, or restart this targetcli session "
+                "if it was already updated.\n"))
+            # It sends a goodbye after reading the reply; wait for it and the
+            # close, so the goodbye does not fail on a closed connection
+            connection.settimeout(5)
+            while connection.recv(4096):
+                pass
 
     def run_commands(self, commands):
         '''

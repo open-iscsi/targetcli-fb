@@ -27,6 +27,11 @@ command lines can contain any character. A reply carries the output as
 STDOUT and STDERR records in the order it was produced, so the client can
 replay stdout and stderr interleaved exactly as the commands wrote them.
 Each connection carries one request and its reply.
+
+Clients from before this framing send the bare command line. The daemon
+detects them from the first bytes and answers in their format, with a
+message asking to update targetcli, instead of waiting for a request
+that never comes.
 '''
 
 import io
@@ -44,6 +49,10 @@ _LENGTH = struct.Struct('!I')
 
 class ProtocolError(Exception):
     '''The peer sent something that is not a valid message.'''
+
+
+class OldClientError(ProtocolError):
+    '''The peer is a targetcli client from before this framing.'''
 
 
 class StreamRecorder(io.TextIOBase):
@@ -116,10 +125,25 @@ def _read_records(sock, tags, peer):
         records.append((tag, text))
 
 
+def encode_old_reply(text):
+    '''Serialize text into a reply that clients from before framing show.'''
+    payload = text.encode()
+    # They read the length as a native int and count characters against
+    # it, so keep text ASCII
+    return struct.pack('i', len(payload)) + payload
+
+
 def read_request(sock):
-    '''Read one request from sock and return its command lines.'''
-    if _recv_exact(sock, len(MAGIC), "targetcli") != MAGIC:
-        raise ProtocolError("unexpected request from targetcli")
+    '''
+    Read one request from sock and return its command lines. Raise OldClientError
+    as soon as the first bytes show a client from before this framing: it
+    sent its whole request and waits for a reply.
+    '''
+    head = b''
+    while len(head) < len(MAGIC):
+        head += _recv_exact(sock, 1, "targetcli")
+        if not MAGIC.startswith(head):
+            raise OldClientError("request from a targetcli older than targetclid")
     return [command for _, command in _read_records(sock, (COMMAND,), "targetcli")]
 
 

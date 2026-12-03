@@ -1,4 +1,5 @@
 import io
+import struct
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from types import SimpleNamespace
@@ -49,6 +50,9 @@ class FakeSocket:
 
     def close(self):
         self.closed = True
+
+    def settimeout(self, timeout):
+        pass
 
     def __enter__(self):
         return self
@@ -142,6 +146,17 @@ class ClientThreadTest(unittest.TestCase):
 
     def test_incomplete_request_runs_nothing(self):
         self.assert_no_command_and_closed(encode_request(["ls", "delete x"])[:-1])
+
+    def test_old_client_is_told_to_update_in_its_format(self):
+        targetcli, connection = self.start_daemon(b'cd /%ls' + b'-END@OF@DATA-', None)
+        targetcli.client_thread(connection)
+        targetcli.shell.run_cmdline.assert_not_called()
+        self.assertTrue(connection.closed)
+        reply = b''.join(connection.sent)
+        (length,) = struct.unpack('i', reply[:4])
+        self.assertEqual(length, len(reply) - 4)
+        self.assertIn(b"Please update targetcli", reply[4:])
+        self.assertEqual(connection.recv(1), b'')  # the goodbye was read
 
     def test_streams_are_recorded_in_order(self):
         def run(con, cmd):
