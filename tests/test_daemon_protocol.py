@@ -131,14 +131,8 @@ class ClientThreadTest(unittest.TestCase):
         orig_out, orig_err = io.StringIO(), io.StringIO()
         targetcli.con = SimpleNamespace(_stdout=orig_out, _stderr=orig_err)
         targetcli.shell = Mock()
-
-        def run(cmd):
-            if cmd == "pwd":
-                targetcli.con._stdout.write("/iscsi\n")
-            else:
-                run_cmdline(targetcli.con, cmd)
-
-        targetcli.shell.run_cmdline.side_effect = run
+        targetcli.shell.run_cmdline.side_effect = lambda cmd: run_cmdline(targetcli.con, cmd)
+        targetcli.shell._current_node = SimpleNamespace(path="/iscsi")
         connection = FakeSocket(request)
         self.addCleanup(self.assertIs, targetcli.con._stdout, orig_out)
         self.addCleanup(self.assertIs, targetcli.con._stderr, orig_err)
@@ -181,8 +175,8 @@ class ClientThreadTest(unittest.TestCase):
         commands = ["set auth password=ab%cd", "ls /%cd", "x" * 70000]
         targetcli, connection = self.start_daemon(encode_request(commands), lambda _con, _cmd: None)
         targetcli.client_thread(connection)
-        self.assertEqual([call.args[0] for call in targetcli.shell.run_cmdline.call_args_list],
-                         [*commands, "pwd"])
+        # Only these: running 'pwd' for the path would add log output to it
+        self.assertEqual([call.args[0] for call in targetcli.shell.run_cmdline.call_args_list], commands)
 
     def test_exception_goes_to_stderr_and_streams_are_restored(self):
         def run(con, _cmd):

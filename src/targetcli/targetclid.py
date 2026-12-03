@@ -148,12 +148,12 @@ class TargetCLI:
         '''
         Serve one request from a client
         '''
-        # load the prefs
-        self.shell.prefs.load()
-
         # Closing on every path, errors included, tells the client the
         # request is over instead of leaving it waiting for a reply
         with connection:
+            # load the prefs
+            self.shell.prefs.load()
+
             try:
                 commands = read_request(connection)
             except OldClientError:
@@ -188,8 +188,9 @@ class TargetCLI:
         '''
         Return the current path, for the client's prompt
         '''
-        records = self.run_commands(["pwd"])
-        return "".join(text for tag, text in records if tag == STDOUT).strip()
+        # What 'pwd' prints, without the log messages running it would add
+        # at loglevel_console verbose or debug
+        return self.shell._current_node.path
 
     def run_commands(self, commands):
         '''

@@ -1,5 +1,5 @@
 '''
-Reply framing shared by targetclid and the targetcli client.
+Request and reply framing shared by targetclid and the targetcli client.
 
 This file is part of targetcli.
 Copyright (c) 2026 by Red Hat, Inc.
