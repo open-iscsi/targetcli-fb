@@ -32,7 +32,7 @@ users will also need to install and use fcoe-utils.
 %autosetup -n targetcli-%{version}
 
 %generate_buildrequires
-%pyproject_buildrequires -x tcmu
+%pyproject_buildrequires -x tcmu -g test
 
 %build
 %pyproject_wheel
@@ -49,6 +49,7 @@ install -m 644 systemd/* %{buildroot}%{_unitdir}/
 %check
 %pyproject_verify_license
 %pyproject_check_import
+%pytest
 
 %post
 %systemd_post targetclid.service targetclid.socket

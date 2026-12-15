@@ -34,6 +34,11 @@ targetclid = "targetcli.targetclid:main"
 [project.urls]
 Homepage = "https://github.com/open-iscsi/targetcli-fb"
 
+[dependency-groups]
+test = [
+    "pytest",
+]
+
 [tool.hatch.build.targets.sdist]
 include = [
     ".pre-commit-config.yaml",
@@ -41,6 +46,7 @@ include = [
     "src",
     "systemd",
     "targetcli*",
+    "tests",
 ]
 
 [tool.hatch.version]
@@ -50,6 +56,7 @@ source = "vcs"
 dependencies = [
     "ruff",
     "pre-commit",
+    "pytest",
 ]
 
 [tool.ruff]
