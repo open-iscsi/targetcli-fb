@@ -703,8 +703,8 @@ class UIUserBackedBackstore(UIBackstore):
                                          wwn=wwn, hw_max_sectors=hw_max_sectors,
                                          control=control,
                                          **self._vendor_id_kwargs(vendor_id))
-        except:
-            raise ExecutionError("UserBackedStorageObject creation failed.")
+        except Exception as e:
+            raise ExecutionError(f"UserBackedStorageObject creation failed: {e}") from e
 
         ui_so = UIUserBackedStorageObject(so, self)
         self.shell.log.info("Created user-backed storage object %s size %d."

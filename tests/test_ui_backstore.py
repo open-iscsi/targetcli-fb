@@ -1,10 +1,13 @@
 import unittest
-from unittest.mock import MagicMock, Mock, PropertyMock
+from unittest.mock import MagicMock, Mock, PropertyMock, patch
 
+from configshell import ExecutionError
 from configshell.node import ConfigNode
+from rtslib import RTSLibError
 from rtslib.utils import get_size_for_disk_name
 
-from targetcli.ui_backstore import UIBackstore, UIBlockStorageObject
+from targetcli import ui_backstore
+from targetcli.ui_backstore import UIBackstore, UIBlockStorageObject, UIUserBackedBackstore
 from targetcli.ui_target import UITPG
 
 
@@ -110,6 +113,17 @@ class BlockSummaryTest(unittest.TestCase):
         # What rtslib calls for the size, with a name that is not in /sys/block
         self.assertEqual(self.summary(side_effect=lambda: get_size_for_disk_name("no-such-disk")),
                          ("/dev/sdx (device missing) write-thru activated", False))
+
+
+class UserBackstoreCreateTest(unittest.TestCase):
+    def test_failure_shows_the_cause(self):
+        backstore = make_node('user:qcow', ConfigNode('/', shell=MagicMock()), UIUserBackedBackstore)
+        backstore.handler = 'qcow'
+        backstore.iface = Mock()
+        backstore.iface.CheckConfig.return_value = (True, "")
+        with patch.object(ui_backstore, 'UserBackedStorageObject', side_effect=RTSLibError("the cause")), \
+             self.assertRaisesRegex(ExecutionError, "creation failed: the cause"):
+            backstore.ui_command_create('disk1', '1M', '/srv/disk1.qcow2')
 
 
 if __name__ == '__main__':
