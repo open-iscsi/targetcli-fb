@@ -60,6 +60,14 @@ install -m 644 systemd/* %{buildroot}%{_unitdir}/
 %postun
 %systemd_postun_with_restart targetclid.service targetclid.socket
 
+# 3.1.0 changed the protocol between targetcli and targetclid. Upgrading runs
+# the %%postun of the old package, and packages before 3.1.0 have none, so
+# restart the daemon from here. Drop this once no supported Fedora has them.
+%triggerun -- targetcli < 3.1.0
+if [ -x /usr/lib/systemd/systemd-update-helper ]; then
+    /usr/lib/systemd/systemd-update-helper mark-restart-system-units targetclid.service || :
+fi
+
 %files -f %{pyproject_files}
 %doc README.md
 %{_bindir}/targetcli
