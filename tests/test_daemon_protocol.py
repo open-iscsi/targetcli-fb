@@ -288,5 +288,26 @@ class CallDaemonTest(unittest.TestCase):
         self.assertIn("targetclid daemon is running", err)
 
 
+class SwitchToDaemonTest(unittest.TestCase):
+    def switch(self, lines, interactive):
+        '''Types the lines, then Ctrl-D, and returns the requests sent.'''
+        shell = SimpleNamespace(con=Console(stdout=io.StringIO()))
+        with patch.object(targetcli_shell, 'call_daemon', return_value="/") as call_daemon, \
+             patch.object(targetcli_shell, 'readline'), \
+             patch.object(targetcli_shell.sys, 'argv', ["targetcli"]), \
+             patch('builtins.input', side_effect=[*lines, EOFError]), \
+             self.assertRaises(SystemExit) as caught:
+            targetcli_shell.switch_to_daemon(shell, interactive)
+        self.assertEqual(caught.exception.code, 0)
+        return [call.args[1] for call in call_daemon.call_args_list]
+
+    def test_end_of_input_exits_interactive_mode(self):
+        self.assertEqual(self.switch(["ls"], True), [[], ["ls"]])
+
+    def test_end_of_input_runs_the_batch(self):
+        self.assertEqual(self.switch(["cd /iscsi", "ls"], False), [["cd /iscsi", "ls", "exit"]])
+        self.assertEqual(self.switch(["ls", "exit"], False), [["ls", "exit"]])
+
+
 if __name__ == '__main__':
     unittest.main()
