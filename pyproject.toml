@@ -18,6 +18,7 @@ classifiers = [
 ]
 dependencies = [
     "configshell-fb",
+    "pyudev",
     "rtslib-fb",
 ]
 dynamic = ["version"]

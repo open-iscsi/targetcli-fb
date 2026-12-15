@@ -1,9 +1,10 @@
 import unittest
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, PropertyMock
 
 from configshell.node import ConfigNode
+from rtslib.utils import get_size_for_disk_name
 
-from targetcli.ui_backstore import UIBackstore
+from targetcli.ui_backstore import UIBackstore, UIBlockStorageObject
 from targetcli.ui_target import UITPG
 
 
@@ -86,6 +87,29 @@ class BackstoreDeleteTest(unittest.TestCase):
             self.delete()
         self.assertEqual(self.refreshed(), [self.tpg1])
         self.assertIn(self.storage, self.backstore.children)
+
+
+class BlockSummaryTest(unittest.TestCase):
+    def summary(self, **size):
+        class StorageObject:
+            udev_path = "/dev/sdx"
+            readonly = False
+            write_back = False
+            status = "activated"
+
+        StorageObject.size = PropertyMock(**size)
+        node = make_node('disk1', ConfigNode('/', shell=MagicMock()), UIBlockStorageObject)
+        node.rtsnode = StorageObject()
+        return node.summary()
+
+    def test_shows_the_size(self):
+        self.assertEqual(self.summary(return_value=1024**3),
+                         ("/dev/sdx (1.0GiB) write-thru activated", True))
+
+    def test_missing_device_is_unhealthy(self):
+        # What rtslib calls for the size, with a name that is not in /sys/block
+        self.assertEqual(self.summary(side_effect=lambda: get_size_for_disk_name("no-such-disk")),
+                         ("/dev/sdx (device missing) write-thru activated", False))
 
 
 if __name__ == '__main__':
