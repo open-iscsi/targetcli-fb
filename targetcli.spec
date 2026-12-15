@@ -47,6 +47,7 @@ mkdir -p %{buildroot}%{_unitdir}/
 install -m 644 systemd/* %{buildroot}%{_unitdir}/
 
 %check
+%pyproject_verify_license
 %pyproject_check_import
 
 %post
