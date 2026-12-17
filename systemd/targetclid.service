@@ -1,7 +1,7 @@
 [Unit]
 Description=Targetcli daemon
 Documentation=man:targetclid(8)
-After=network.target
+After=network.target target.service
 
 [Service]
 Type=simple
