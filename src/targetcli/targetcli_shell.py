@@ -205,7 +205,12 @@ def switch_to_daemon(shell, interactive):
     inputs = []
     real_exit = False
     while True:
-        command = input(f"{prompt_path}> ")
+        try:
+            command = input(f"{prompt_path}> ")
+        except EOFError:
+            # Ctrl-D or the end of piped input: exit, as without the daemon
+            command = "exit"
+            shell.con.display(command)
         if command.lower() == "exit":
             real_exit = True
         elif not command:

@@ -26,6 +26,7 @@ import stat
 import struct
 from pathlib import Path
 
+import pyudev
 from configshell import ExecutionError
 from rtslib import (
     ALUATargetPortGroup,
@@ -702,8 +703,8 @@ class UIUserBackedBackstore(UIBackstore):
                                          wwn=wwn, hw_max_sectors=hw_max_sectors,
                                          control=control,
                                          **self._vendor_id_kwargs(vendor_id))
-        except:
-            raise ExecutionError("UserBackedStorageObject creation failed.")
+        except Exception as e:
+            raise ExecutionError(f"UserBackedStorageObject creation failed: {e}") from e
 
         ui_so = UIUserBackedStorageObject(so, self)
         self.shell.log.info("Created user-backed storage object %s size %d."
@@ -836,7 +837,15 @@ class UIBlockStorageObject(UIStorageObject):
         if so.readonly:
             ro_str = "ro "
 
-        return f"{so.udev_path} ({bytes_to_human(so.size)}) {ro_str}{wb_str} {so.status}", True
+        try:
+            size_str = bytes_to_human(so.size)
+            is_healthy = True
+        except pyudev.DeviceNotFoundError:
+            # The device was removed from the system while it was in use here
+            size_str = "device missing"
+            is_healthy = False
+
+        return f"{so.udev_path} ({size_str}) {ro_str}{wb_str} {so.status}", is_healthy
 
 
 class UIUserBackedStorageObject(UIStorageObject):

@@ -32,7 +32,7 @@ users will also need to install and use fcoe-utils.
 %autosetup -n targetcli-%{version}
 
 %generate_buildrequires
-%pyproject_buildrequires -x tcmu
+%pyproject_buildrequires -x tcmu -g test
 
 %build
 %pyproject_wheel
@@ -47,7 +47,9 @@ mkdir -p %{buildroot}%{_unitdir}/
 install -m 644 systemd/* %{buildroot}%{_unitdir}/
 
 %check
+%pyproject_verify_license
 %pyproject_check_import
+%pytest
 
 %post
 %systemd_post targetclid.service targetclid.socket
@@ -57,6 +59,14 @@ install -m 644 systemd/* %{buildroot}%{_unitdir}/
 
 %postun
 %systemd_postun_with_restart targetclid.service targetclid.socket
+
+# 3.1.0 changed the protocol between targetcli and targetclid. Upgrading runs
+# the %%postun of the old package, and packages before 3.1.0 have none, so
+# restart the daemon from here. Drop this once no supported Fedora has them.
+%triggerun -- targetcli < 3.1.0
+if [ -x /usr/lib/systemd/systemd-update-helper ]; then
+    /usr/lib/systemd/systemd-update-helper mark-restart-system-units targetclid.service || :
+fi
 
 %files -f %{pyproject_files}
 %doc README.md
